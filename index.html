@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diffie-Hellman 中間人攻擊實驗室</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--txt:#e6edf3;--mut:#8b949e;--acc:#58a6ff;--bad:#f85149;--good:#3fb950;--warn:#d29922}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;line-height:1.6}
+main{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:.4em 0}.sub{color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+.warnbox{border:1px solid var(--warn);background:#2a2108;border-radius:12px;padding:12px 16px;margin:14px 0}
+.bad{color:var(--bad)}.good{color:var(--good)}.warn{color:var(--warn)}.mut{color:var(--mut)}
+label{display:block;margin:10px 0 4px;font-weight:600}
+select,input[type=text]{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#0d1117;color:var(--txt);font-size:1rem}
+input[type=range]{width:100%}
+button{background:var(--acc);color:#04101f;border:0;border-radius:8px;padding:10px 18px;font-size:1rem;font-weight:700;cursor:pointer;margin:8px 8px 0 0}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.row{display:grid;grid-template-columns:1fr;gap:12px}@media(min-width:700px){.row{grid-template-columns:1fr 1fr}.actors{grid-template-columns:1fr 1fr 1fr}}
+.actors{display:grid;grid-template-columns:1fr;gap:12px}
+.actor{border:2px solid var(--line);border-radius:12px;padding:12px;text-align:center}
+.actor.eve{border-color:var(--bad)}.actor .face{font-size:2.2rem}
+.mono{font-family:ui-monospace,Menlo,monospace;word-break:break-all;font-size:.92rem}
+.switch{display:flex;align-items:center;gap:10px;margin:12px 0;font-weight:600}
+.switch input{width:22px;height:22px;accent-color:var(--acc)}
+#log{background:#010409;border:1px solid var(--line);border-radius:8px;padding:12px;min-height:120px;white-space:pre-wrap}
+.meter{height:18px;background:#010409;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.meter>div{height:100%;background:linear-gradient(90deg,var(--good),var(--warn),var(--bad));width:0%;transition:width .2s}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:8px;text-align:left}
+footer{color:var(--mut);font-size:.85rem;padding:24px 4px}
+</style>
+</head>
+<body>
+<main>
+<h1>🕵️ Diffie-Hellman 中間人攻擊實驗室</h1>
+<p class="sub">Diffie-Hellman 讓兩個人在公開頻道上約定出共同祕密——但它本身<strong>不驗證對方是誰</strong>。這個實驗室用真實的模冪運算，示範 Eve 如何坐在中間冒充雙方，以及數位簽章／憑證如何擋下她。</p>
+
+<div class="warnbox">⚠️ <strong>教學參數，極度不安全：</strong>本頁使用的質數 p 只有幾位數（真實系統用 2048 位元以上或橢圓曲線），私鑰小到可以窮舉，加密也只是教學用 XOR。這些參數<strong>絕對不可</strong>用於任何真實通訊。本站為防禦性教育用途。</div>
+
+<section class="card">
+<h2>1️⃣ 設定金鑰交換</h2>
+<label for="pSel">公開質數 p（教學用小質數 — 不安全！）</label>
+<select id="pSel">
+<option value="23">p = 23（玩具，秒破）</option>
+<option value="97">p = 97（玩具）</option>
+<option value="1009" selected>p = 1009（玩具）</option>
+<option value="10007">p = 10007（仍是玩具）</option>
+<option value="100003">p = 100003（還是玩具）</option>
+</select>
+<label for="gSel">公開生成元 g</label>
+<select id="gSel"><option>2</option><option selected>5</option><option>7</option></select>
+<div class="row">
+<div><label for="aRange">Alice 私鑰 a：<span id="aVal"></span></label><input type="range" id="aRange" min="2" max="50" value="6"></div>
+<div><label for="bRange">Bob 私鑰 b：<span id="bVal"></span></label><input type="range" id="bRange" min="2" max="50" value="15"></div>
+</div>
+<label class="switch"><input type="checkbox" id="mitmToggle"> 🕵️ 啟用中間人 Eve（攔截並冒充雙方）</label>
+<label class="switch"><input type="checkbox" id="authToggle"> 🔏 啟用身分驗證（數位簽章／憑證簽署公開值）</label>
+<label class="switch"><input type="checkbox" id="tamperToggle"> ✏️ Eve 竄改訊息（僅在 MITM 成功時有效）</label>
+<button id="runBtn">執行金鑰交換</button>
+<button id="randBtn" class="ghost">🎲 隨機私鑰</button>
+</section>
+
+<section class="card">
+<h2>2️⃣ 三方狀態</h2>
+<div class="actors">
+<div class="actor"><div class="face">👩</div><strong>Alice</strong><div class="mono" id="aliceBox">尚未交換</div></div>
+<div class="actor eve"><div class="face">🕵️</div><strong>Eve（攻擊者）</strong><div class="mono" id="eveBox">尚未交換</div></div>
+<div class="actor"><div class="face">👨</div><strong>Bob</strong><div class="mono" id="bobBox">尚未交換</div></div>
+</div>
+<p id="verdict" aria-live="polite"></p>
+</section>
+
+<section class="card">
+<h2>3️⃣ 傳送祕密訊息</h2>
+<label for="msgIn">Alice 要傳給 Bob 的訊息</label>
+<input type="text" id="msgIn" value="今晚七點，老地方見。">
+<label for="tamperIn">Eve 竄改後的訊息（若啟用竄改）</label>
+<input type="text" id="tamperIn" value="今晚七點，改到我家見。— Eve">
+<button id="sendBtn">📨 加密傳送</button>
+<div id="log" class="mono" aria-live="polite">先執行金鑰交換，再傳送訊息。</div>
+</section>
+
+<section class="card">
+<h2>4️⃣ 為什麼小質數不堪一擊：離散對數窮舉</h2>
+<p>攻擊者看到公開值 A = g<sup>a</sup> mod p 後，可以逐一試 a = 1, 2, 3, … 直到 g<sup>a</sup> mod p = A。p 越小，試的次數越少。下面真的跑一次窮舉來還原 Alice 的私鑰：</p>
+<button id="bruteBtn">🔓 窮舉還原 Alice 私鑰</button>
+<div class="meter" style="margin:10px 0"><div id="bruteBar"></div></div>
+<p id="bruteOut" class="mono" aria-live="polite"></p>
+<table>
+<tr><th>p 的大小</th><th>窮舉次數（約）</th><th>現實意義</th></tr>
+<tr><td>p = 23（本頁）</td><td>≤ 22</td><td class="bad">瞬間破解</td></tr>
+<tr><td>p = 100003（本頁最大）</td><td>≤ 100002</td><td class="bad">不到一秒</td></tr>
+<tr><td>2048 位元質數（真實系統）</td><td>≈ 2<sup>2048</sup></td><td class="good">宇宙年齡也算不完（且有更聰明的演算法，安全強度約 112 位元）</td></tr>
+</table>
+<p class="mut">注意：真實攻擊者不會用窮舉，而用指數演算法（index calculus / NFS）等更快的方法，所以參數必須夠大；現代協定多改用橢圓曲線（ECDHE / X25519）。</p>
+</section>
+
+<section class="card">
+<h2>5️⃣ 防禦：驗證身分</h2>
+<p>DH 只保證「和某人」建立了祕密，不保證那個人是 Bob。解法是讓公開值帶上<strong>數位簽章</strong>：Bob 用長期私鑰簽署他的 DH 公開值，Alice 用憑證（CA 簽發、綁定身分與公開金鑰）驗證。Eve 沒有 Bob 的簽章私鑰，冒充的公開值驗證必定失敗，握手直接中止——這正是 TLS 憑證在做的事。勾選上方「啟用身分驗證」+「啟用中間人」即可看到攻擊被擋下。</p>
+</section>
+
+<footer>
+<p><strong>免責聲明：</strong>本站僅供教育與防禦性資安學習之用，示範參數與加密方式均為不安全的教學玩具，不可用于真實通訊或保護任何資料。請勿將本站內容用於未經授權的攔截或攻擊行為。所有計算皆在本機瀏覽器完成，不蒐集、不上傳任何資料。</p>
+</footer>
+</main>
+
+<script>
+"use strict";
+/* ---------- core pure functions ---------- */
+function modPow(base, exp, mod){
+  let b = BigInt(base) % BigInt(mod), e = BigInt(exp), m = BigInt(mod), r = 1n;
+  while(e > 0n){ if(e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; }
+  return Number(r);
+}
+function dhPublic(g, priv, p){ return modPow(g, priv, p); }
+function dhShared(peerPublic, priv, p){ return modPow(peerPublic, priv, p); }
+
+/* teaching XOR stream cipher (INSECURE, demo only) */
+function utf8Bytes(s){ const out=[]; for(const ch of s){ const c=ch.codePointAt(0);
+  if(c<0x80) out.push(c); else if(c<0x800) out.push(0xC0|(c>>6),0x80|(c&63));
+  else if(c<0x10000) out.push(0xE0|(c>>12),0x80|((c>>6)&63),0x80|(c&63));
+  else out.push(0xF0|(c>>18),0x80|((c>>12)&63),0x80|((c>>6)&63),0x80|(c&63)); } return out; }
+function bytesToUtf8(bytes){ let s="",i=0; while(i<bytes.length){ const b=bytes[i];
+  if(b<0x80){ s+=String.fromCodePoint(b); i+=1; }
+  else if((b&0xE0)===0xC0){ s+=String.fromCodePoint(((b&31)<<6)|(bytes[i+1]&63)); i+=2; }
+  else if((b&0xF0)===0xE0){ s+=String.fromCodePoint(((b&15)<<12)|((bytes[i+1]&63)<<6)|(bytes[i+2]&63)); i+=3; }
+  else { s+=String.fromCodePoint(((b&7)<<18)|((bytes[i+1]&63)<<12)|((bytes[i+2]&63)<<6)|(bytes[i+3]&63)); i+=4; } } return s; }
+function keystreamByte(key, i){ let x = (key * 2654435761 + i * 40503 + 12345) >>> 0; x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) & 0xff; }
+function xorCryptHex(text, key){ return utf8Bytes(text).map((b,i)=>(b ^ keystreamByte(key,i)).toString(16).padStart(2,"0")).join(""); }
+function xorDecryptHex(hex, key){ const bytes=[]; for(let i=0;i<hex.length;i+=2) bytes.push(parseInt(hex.substr(i,2),16) ^ keystreamByte(key,i/2)); return bytesToUtf8(bytes); }
+
+/* Full handshake simulation.
+   opts: {p,g,a,b,e1,e2,mitm,auth,message,tamperText}
+   e1 = Eve's private toward Bob, e2 = Eve's private toward Alice. */
+function simulate(o){
+  const A = dhPublic(o.g, o.a, o.p), B = dhPublic(o.g, o.b, o.p);
+  const res = { A, B, mitm: !!o.mitm, auth: !!o.auth, blocked:false,
+    eveToAlice:null, eveToBob:null, aliceKey:null, bobKey:null,
+    eveKeyWithAlice:null, eveKeyWithBob:null, keysMatch:false,
+    ciphertext:null, evePlaintext:null, relayedCiphertext:null, bobPlaintext:null, tampered:false };
+  if(o.mitm && o.auth){ res.blocked = true; return res; } // signature check fails, handshake aborts
+  if(!o.mitm){
+    res.aliceKey = dhShared(B, o.a, o.p);
+    res.bobKey = dhShared(A, o.b, o.p);
+  } else {
+    res.eveToAlice = dhPublic(o.g, o.e2, o.p);   // Eve pretends to be Bob
+    res.eveToBob = dhPublic(o.g, o.e1, o.p);     // Eve pretends to be Alice
+    res.aliceKey = dhShared(res.eveToAlice, o.a, o.p);
+    res.eveKeyWithAlice = dhShared(A, o.e2, o.p);
+    res.bobKey = dhShared(res.eveToBob, o.b, o.p);
+    res.eveKeyWithBob = dhShared(B, o.e1, o.p);
+  }
+  res.keysMatch = res.aliceKey === res.bobKey;
+  if(o.message != null){
+    res.ciphertext = xorCryptHex(o.message, res.aliceKey);
+    if(o.mitm){
+      res.evePlaintext = xorDecryptHex(res.ciphertext, res.eveKeyWithAlice);
+      const relay = o.tamperText != null ? o.tamperText : res.evePlaintext;
+      res.tampered = relay !== res.evePlaintext;
+      res.relayedCiphertext = xorCryptHex(relay, res.eveKeyWithBob);
+      res.bobPlaintext = xorDecryptHex(res.relayedCiphertext, res.bobKey);
+    } else {
+      res.bobPlaintext = xorDecryptHex(res.ciphertext, res.bobKey);
+    }
+  }
+  return res;
+}
+
+/* Discrete-log brute force: find x with g^x mod p = target. */
+function discreteLogBrute(g, target, p, limit){
+  const max = limit == null ? p : limit;
+  let cur = 1 % p;
+  for(let x = 1; x <= max; x++){ cur = (cur * g) % p; if(cur === target) return { found:true, x, tries:x }; }
+  return { found:false, x:null, tries:max };
+}
+
+/* ---------- UI ---------- */
+const $ = id => document.getElementById(id);
+let state = null;
+function params(){
+  return { p:+$("pSel").value, g:+$("gSel").value, a:+$("aRange").value, b:+$("bRange").value,
+    e1:7, e2:11, mitm:$("mitmToggle").checked, auth:$("authToggle").checked };
+}
+function syncLabels(){ $("aVal").textContent = $("aRange").value; $("bVal").textContent = $("bRange").value; }
+function run(){
+  syncLabels();
+  const o = params();
+  state = simulate(o);
+  $("aliceBox").innerHTML = "私鑰 a = " + o.a + "<br>公開值 A = g^a mod p = " + state.A +
+    (state.blocked ? "<br><span class='good'>⛔ 驗證失敗，中止握手</span>" :
+     "<br>共同金鑰 = <strong>" + state.aliceKey + "</strong>");
+  $("bobBox").innerHTML = "私鑰 b = " + o.b + "<br>公開值 B = g^b mod p = " + state.B +
+    (state.blocked ? "<br><span class='good'>⛔ 驗證失敗，中止握手</span>" :
+     "<br>共同金鑰 = <strong>" + state.bobKey + "</strong>");
+  if(state.blocked){
+    $("eveBox").innerHTML = "<span class='good'>冒充的公開值簽章驗證失敗，攻擊被擋下。</span>";
+    $("verdict").innerHTML = "🔏 <strong class='good'>身分驗證擋下了中間人攻擊。</strong>Eve 無法偽造 Bob／Alice 的簽章，雙方中止握手，沒有任何祕密外洩。";
+  } else if(o.mitm){
+    $("eveBox").innerHTML = "冒充 Bob 給 Alice 的公開值 = " + state.eveToAlice + "<br>冒充 Alice 給 Bob 的公開值 = " + state.eveToBob +
+      "<br>與 Alice 的金鑰 = <strong>" + state.eveKeyWithAlice + "</strong><br>與 Bob 的金鑰 = <strong>" + state.eveKeyWithBob + "</strong>";
+    $("verdict").innerHTML = "🚨 <strong class='bad'>攻擊成功！</strong>Alice 與 Bob 以為彼此在通話，實際上各自和 Eve 建立了金鑰（Alice 的金鑰 " + state.aliceKey + " ≠ Bob 的金鑰 " + state.bobKey + "），Eve 能讀取並竄改所有訊息。";
+  } else {
+    $("eveBox").innerHTML = "只能看到公開值 A = " + state.A + "、B = " + state.B + "，推不出共同金鑰（在參數夠大時）。";
+    $("verdict").innerHTML = "✅ <strong class='good'>金鑰交換成功：</strong>Alice 與 Bob 的共同金鑰相同（" + state.aliceKey + "），竊聽者只看到公開值。" +
+      (o.auth ? "且身分已驗證。" : "但注意：沒有身分驗證時，無法確定對方真的是 Bob——試著打開中間人開關。");
+  }
+  $("log").textContent = "金鑰交換完成，可以傳送訊息。";
+  $("bruteBar").style.width = "0%"; $("bruteOut").textContent = "";
+}
+function send(){
+  if(!state) run();
+  const o = params();
+  const r = simulate(Object.assign({}, o, { message:$("msgIn").value,
+    tamperText: $("tamperToggle").checked && o.mitm ? $("tamperIn").value : null }));
+  state = r;
+  if(r.blocked){ $("log").textContent = "⛔ 握手已被身分驗證中止，訊息未送出。Eve 什麼也拿不到。"; return; }
+  let s = "Alice 用金鑰 " + r.aliceKey + " 加密 → 密文(hex): " + r.ciphertext + "\n";
+  if(o.mitm){
+    s += "🕵️ Eve 用與 Alice 的金鑰 " + r.eveKeyWithAlice + " 解密，讀到明文：「" + r.evePlaintext + "」\n";
+    s += r.tampered ? "✏️ Eve 竄改訊息後，用與 Bob 的金鑰 " + r.eveKeyWithBob + " 重新加密轉交。\n"
+                    : "Eve 原封不動地用與 Bob 的金鑰 " + r.eveKeyWithBob + " 重新加密轉交。\n";
+  }
+  s += "Bob 用金鑰 " + r.bobKey + " 解密，讀到：「" + r.bobPlaintext + "」";
+  if(o.mitm) s += "\n⚠️ Bob 完全察覺不到中間有人。";
+  $("log").textContent = s;
+}
+function brute(){
+  if(!state) run();
+  const o = params(), target = state.A;
+  const bar = $("bruteBar"), out = $("bruteOut");
+  let x = 0, cur = 1 % o.p; const t0 = performance.now();
+  (function chunk(){
+    const end = Math.min(o.p, x + Math.max(1, Math.floor(o.p / 40)));
+    while(x < end){ x++; cur = (cur * o.g) % o.p; if(cur === target) break; }
+    bar.style.width = Math.min(100, x / o.p * 100) + "%";
+    if(cur === target){
+      out.innerHTML = "🔓 在第 " + x + " 次嘗試找到 a = " + x + "（g^" + x + " mod " + o.p + " = " + target + "），耗時 " +
+        Math.max(1, Math.round(performance.now() - t0)) + " ms。p 只有 " + o.p + "，私鑰空間小到可窮舉——這就是參數必須夠大的原因。";
+      bar.style.width = "100%"; return;
+    }
+    if(x >= o.p){ out.textContent = "在 p 範圍內找不到（私鑰可能 ≥ p）。"; return; }
+    out.textContent = "窮舉中… 已試 " + x + " / " + o.p;
+    setTimeout(chunk, 10);
+  })();
+}
+$("runBtn").addEventListener("click", run);
+$("sendBtn").addEventListener("click", send);
+$("bruteBtn").addEventListener("click", brute);
+$("randBtn").addEventListener("click", () => {
+  $("aRange").value = 2 + Math.floor(Math.random() * 49);
+  $("bRange").value = 2 + Math.floor(Math.random() * 49);
+  run();
+});
+["pSel","gSel","aRange","bRange","mitmToggle","authToggle"].forEach(id => $(id).addEventListener("change", run));
+run();
+
+window.__app = { modPow, dhPublic, dhShared, xorCryptHex, xorDecryptHex, simulate, discreteLogBrute, utf8Bytes, bytesToUtf8 };
+</script>
+</body>
+</html>
